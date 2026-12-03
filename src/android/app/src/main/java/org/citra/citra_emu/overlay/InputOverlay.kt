@@ -85,6 +85,13 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
         }
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
+            refreshControls()
+        }
+    }
+
     override fun draw(canvas: Canvas) {
         super.draw(canvas)
         overlayButtons.forEach { it.draw(canvas) }
@@ -654,6 +661,8 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
                 ""
             }
 
+        rescaleControlPositions(orientation)
+
         // Add all the enabled overlay items back to the HashSet.
         if (EmulationMenuSettings.showOverlay) {
             addOverlayControls(orientation)
@@ -662,9 +671,55 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
     }
 
     private fun saveControlPosition(sharedPrefsId: Int, x: Int, y: Int, orientation: String) {
-        preferences.edit()
+        val editor = preferences.edit()
             .putFloat("$sharedPrefsId$orientation-X", x.toFloat())
             .putFloat("$sharedPrefsId$orientation-Y", y.toFloat())
+        if (width > 0 && height > 0) {
+            editor.putFloat(refWidthKey(orientation), width.toFloat())
+                .putFloat(refHeightKey(orientation), height.toFloat())
+        }
+        editor.apply()
+    }
+
+    private fun refWidthKey(orientation: String) = "OverlayRefWidth$orientation"
+    private fun refHeightKey(orientation: String) = "OverlayRefHeight$orientation"
+
+    /**
+     * Control positions are stored in pixels, keyed only by orientation. Foldables and resizable
+     * windows can show the same orientation at very different sizes (e.g. a Pixel Fold's cover
+     * and inner displays are both portrait), which left controls bunched up or off-screen.
+     * Remember the overlay size the positions were laid out for, and rescale them proportionally
+     * when the overlay is shown at a different size.
+     */
+    private fun rescaleControlPositions(orientation: String) {
+        if (width <= 0 || height <= 0) {
+            return
+        }
+        val refWidth = preferences.getFloat(refWidthKey(orientation), 0f)
+        val refHeight = preferences.getFloat(refHeightKey(orientation), 0f)
+        // Layouts saved before reference sizes were recorded have an unknown size. Leave them
+        // untouched until the user edits or resets them.
+        if (refWidth <= 0f || refHeight <= 0f) {
+            return
+        }
+        if (refWidth == width.toFloat() && refHeight == height.toFloat()) {
+            return
+        }
+
+        val scaleX = width / refWidth
+        val scaleY = height / refHeight
+        val positionKey = Regex("^-?\\d+${Regex.escape(orientation)}-([XY])$")
+        val editor = preferences.edit()
+        preferences.all.forEach { (key, value) ->
+            val match = positionKey.matchEntire(key) ?: return@forEach
+            if (value !is Float) {
+                return@forEach
+            }
+            val scale = if (match.groupValues[1] == "X") scaleX else scaleY
+            editor.putFloat(key, value * scale)
+        }
+        editor.putFloat(refWidthKey(orientation), width.toFloat())
+            .putFloat(refHeightKey(orientation), height.toFloat())
             .apply()
     }
 
@@ -749,6 +804,8 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
         // Each value is a percent from max X/Y stored as an int. Have to bring that value down
         // to a decimal before multiplying by MAX X/Y.
         preferences.edit()
+            .putFloat(refWidthKey(""), maxX)
+            .putFloat(refHeightKey(""), maxY)
             .putFloat(
                 NativeLibrary.ButtonType.BUTTON_A.toString() + "-X",
                 resources.getInteger(R.integer.N3DS_BUTTON_A_X).toFloat() / 1000 * maxX
@@ -930,6 +987,8 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
         // Each value is a percent from max X/Y stored as an int. Have to bring that value down
         // to a decimal before multiplying by MAX X/Y.
         preferences.edit()
+            .putFloat(refWidthKey(portrait), maxX)
+            .putFloat(refHeightKey(portrait), maxY)
             .putFloat(
                 NativeLibrary.ButtonType.BUTTON_A.toString() + portrait + "-X",
                 resources.getInteger(R.integer.N3DS_BUTTON_A_PORTRAIT_X).toFloat() / 1000 * maxX
